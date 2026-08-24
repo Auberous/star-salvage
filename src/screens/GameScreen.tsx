@@ -58,7 +58,7 @@ export default function GameScreen({ sector, onExit }: Props) {
   const cellSize = Math.floor(Math.min(SCREEN_WIDTH - 32, 420) / level.cols);
 
   const [grid, setGrid] = useState<Grid>(() =>
-    seedHazards(createBoard(level.rows, level.cols), level.plasmaSeeds, level.iceSeeds)
+    seedHazards(createBoard(level.rows, level.cols), level.plasmaSeeds, level.iceSeeds, level.debrisSeeds)
   );
   const [selected, setSelected] = useState<Position | null>(null);
   const [movesLeft, setMovesLeft] = useState(level.moveLimit);
@@ -97,6 +97,26 @@ export default function GameScreen({ sector, onExit }: Props) {
     return total / level.objectives.length;
   }, [progress, level.objectives, objectiveKey]);
 
+  const objectiveSummary = useMemo(
+    () =>
+      level.objectives
+        .map((o) => {
+          const key = objectiveKey(o.hazard, o.kind);
+          const current = Math.min(progress[key] ?? 0, o.target);
+          const label =
+            o.type === 'clearHazard'
+              ? o.hazard === 'plasma'
+                ? 'Contain plasma'
+                : o.hazard === 'ice'
+                  ? 'Thaw ice'
+                  : 'Clear debris'
+              : `Collect ${o.kind}`;
+          return `${label} ${current}/${o.target}`;
+        })
+        .join('   ·   '),
+    [level.objectives, progress, objectiveKey]
+  );
+
   const checkObjectives = useCallback(
     (nextProgress: Record<string, number>) => {
       return level.objectives.every((o) => {
@@ -124,6 +144,10 @@ export default function GameScreen({ sector, onExit }: Props) {
         const key = objectiveKey('ice');
         nextProgress[key] = (nextProgress[key] ?? 0) + result.hazardHits.iceCleared;
       }
+      if (result.hazardHits.debrisCleared > 0) {
+        const key = objectiveKey('debris');
+        nextProgress[key] = (nextProgress[key] ?? 0) + result.hazardHits.debrisCleared;
+      }
       progressRef.current = nextProgress;
       setProgress(nextProgress);
 
@@ -139,6 +163,8 @@ export default function GameScreen({ sector, onExit }: Props) {
         setRexMessage(randomRexLine('plasmaCleared'));
       } else if (result.hazardHits.iceCleared > 0) {
         setRexMessage(randomRexLine('iceCleared'));
+      } else if (result.hazardHits.debrisCleared > 0) {
+        setRexMessage(randomRexLine('debrisCleared'));
       } else if (result.hazardHits.iceHit > 0) {
         setRexMessage(randomRexLine('iceCracked'));
       }
@@ -314,15 +340,17 @@ export default function GameScreen({ sector, onExit }: Props) {
 
   return (
     <View style={styles.container}>
-      <RubbleReveal progress={overallProgress} rexState={rexState} />
+      <RubbleReveal
+        progress={overallProgress}
+        rexState={rexState}
+        sectorName={sector.name}
+        objectiveLabel={objectiveSummary}
+      />
 
       <HUD
-        sectorName={sector.name}
         movesLeft={movesLeft}
         techPoints={techPointsEarned}
         gravity={gravity}
-        objectives={level.objectives}
-        progress={objectivesProgress}
         pulseHammerCharges={hammerCharges}
         hammerActive={hammerActive}
         onHammerPress={() => setHammerActive((v) => !v)}
@@ -340,6 +368,8 @@ export default function GameScreen({ sector, onExit }: Props) {
       </View>
 
       <RexBubble message={rexMessage} state={rexState} />
+
+      <View style={styles.spacer} />
 
       <Confetti active={gameOver === 'won'} />
 
@@ -380,13 +410,16 @@ const styles = StyleSheet.create({
     backgroundColor: colors.background,
   },
   boardArea: {
+    alignItems: 'center',
+    marginTop: 2,
+  },
+  spacer: {
     flex: 1,
-    justifyContent: 'center',
   },
   exitButton: {
     alignSelf: 'center',
-    marginBottom: 20,
-    paddingVertical: 8,
+    marginBottom: 8,
+    paddingVertical: 6,
     paddingHorizontal: 16,
   },
   exitText: {

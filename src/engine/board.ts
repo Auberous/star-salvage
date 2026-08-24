@@ -62,7 +62,8 @@ export function createBoard(rows: number, cols: number): Grid {
 export function seedHazards(
   grid: Grid,
   plasmaCount: number,
-  iceCount: number
+  iceCount: number,
+  debrisCount = 0
 ): Grid {
   const rows = grid.length;
   const cols = grid[0].length;
@@ -83,6 +84,11 @@ export function seedHazards(
     const { row, col } = positions[i];
     const tile = next[row][col];
     if (tile) next[row][col] = { ...tile, hazard: { type: 'ice', hp: 2 } };
+  }
+  for (let p = 0; p < debrisCount && i < positions.length; p++, i++) {
+    const { row, col } = positions[i];
+    const tile = next[row][col];
+    if (tile) next[row][col] = { ...tile, hazard: { type: 'debris', hp: 2 } };
   }
   return next;
 }
@@ -152,15 +158,65 @@ export function findMatches(grid: Grid): Set<string> {
 export interface ClearResult {
   grid: Grid;
   clearedByKind: Partial<Record<TileKind, number>>;
-  hazardHits: { plasmaCleared: number; iceHit: number; iceCleared: number };
+  hazardHits: {
+    plasmaCleared: number;
+    iceHit: number;
+    iceCleared: number;
+    debrisHit: number;
+    debrisCleared: number;
+  };
 }
 
 /** Clears matched cells. A hazard on a matched cell absorbs one hit instead
- * of the tile clearing outright (ice needs hp hits; plasma clears in one). */
+ * of the tile clearing outright (ice needs hp hits; plasma clears in one).
+ * Debris is different: it is damaged by matches made *next to* it, which is
+ * what makes it clear steadily as the player works the board. */
 export function clearMatches(grid: Grid, matched: Set<string>): ClearResult {
   const next = grid.map((r) => r.slice());
+  const rows = grid.length;
+  const cols = grid[0].length;
   const clearedByKind: Partial<Record<TileKind, number>> = {};
-  const hazardHits = { plasmaCleared: 0, iceHit: 0, iceCleared: 0 };
+  const hazardHits = {
+    plasmaCleared: 0,
+    iceHit: 0,
+    iceCleared: 0,
+    debrisHit: 0,
+    debrisCleared: 0,
+  };
+
+  // Splash pass: debris orthogonally adjacent to any matched cell takes a
+  // hit. Debris sitting on a matched cell is handled by the main loop below.
+  const splashed = new Set<string>();
+  for (const key of matched) {
+    const [r, c] = key.split(',').map(Number);
+    for (const [dr, dc] of [
+      [-1, 0],
+      [1, 0],
+      [0, -1],
+      [0, 1],
+    ]) {
+      const nr = r + dr;
+      const nc = c + dc;
+      if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
+      const nkey = `${nr},${nc}`;
+      if (matched.has(nkey) || splashed.has(nkey)) continue;
+      if (next[nr][nc]?.hazard?.type === 'debris') splashed.add(nkey);
+    }
+  }
+  for (const key of splashed) {
+    const [r, c] = key.split(',').map(Number);
+    const tile = next[r][c]!;
+    const hp = tile.hazard!.hp - 1;
+    hazardHits.debrisHit++;
+    if (hp <= 0) {
+      hazardHits.debrisCleared++;
+      // The tile survives — only the debris covering it is removed.
+      const { hazard, ...rest } = tile;
+      next[r][c] = rest;
+    } else {
+      next[r][c] = { ...tile, hazard: { type: 'debris', hp } };
+    }
+  }
 
   for (const key of matched) {
     const [rowStr, colStr] = key.split(',');
@@ -180,6 +236,18 @@ export function clearMatches(grid: Grid, matched: Set<string>): ClearResult {
       } else {
         // Ice cracked but not fully cleared: tile stays, hazard weakened.
         next[row][col] = { ...tile, hazard: { type: 'ice', hp } };
+      }
+      continue;
+    }
+
+    if (tile.hazard?.type === 'debris') {
+      const hp = tile.hazard.hp - 1;
+      hazardHits.debrisHit++;
+      if (hp <= 0) {
+        hazardHits.debrisCleared++;
+        next[row][col] = null;
+      } else {
+        next[row][col] = { ...tile, hazard: { type: 'debris', hp } };
       }
       continue;
     }
@@ -238,7 +306,7 @@ export interface ResolveResult {
   grid: Grid;
   cascades: number;
   clearedByKind: Partial<Record<TileKind, number>>;
-  hazardHits: { plasmaCleared: number; iceHit: number; iceCleared: number };
+  hazardHits: ClearResult['hazardHits'];
 }
 
 /** Repeatedly clears matches and applies gravity until the board is stable
@@ -247,7 +315,13 @@ export function resolveBoard(startGrid: Grid, dir: GravityDir): ResolveResult {
   let grid = startGrid;
   let cascades = 0;
   const clearedByKind: Partial<Record<TileKind, number>> = {};
-  const hazardHits = { plasmaCleared: 0, iceHit: 0, iceCleared: 0 };
+  const hazardHits = {
+    plasmaCleared: 0,
+    iceHit: 0,
+    iceCleared: 0,
+    debrisHit: 0,
+    debrisCleared: 0,
+  };
 
   // eslint-disable-next-line no-constant-condition
   while (true) {
@@ -263,6 +337,8 @@ export function resolveBoard(startGrid: Grid, dir: GravityDir): ResolveResult {
     hazardHits.plasmaCleared += result.hazardHits.plasmaCleared;
     hazardHits.iceHit += result.hazardHits.iceHit;
     hazardHits.iceCleared += result.hazardHits.iceCleared;
+    hazardHits.debrisHit += result.hazardHits.debrisHit;
+    hazardHits.debrisCleared += result.hazardHits.debrisCleared;
   }
 
   return { grid, cascades, clearedByKind, hazardHits };

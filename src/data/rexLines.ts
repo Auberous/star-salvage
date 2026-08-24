@@ -18,6 +18,11 @@ export const REX_LINES = {
   iceCleared: [
     "Coolant line's flowing again. Nice.",
   ],
+  debrisCleared: [
+    "That's another chunk off me — keep going!",
+    "I can move my arm again. Progress!",
+    "Nice, the pile's shifting. Don't stop now.",
+  ],
   gravityShift: [
     "Brace yourself — gravity's flipping!",
     "Whoa! Down is now sideways. Adjusting.",

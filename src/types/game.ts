@@ -20,7 +20,7 @@ export type GravityDir = 'down' | 'left' | 'up' | 'right';
 // Gravity rotates through this order every GRAVITY_SHIFT_INTERVAL moves.
 export const GRAVITY_ORDER: GravityDir[] = ['down', 'left', 'up', 'right'];
 
-export type HazardType = 'plasma' | 'ice';
+export type HazardType = 'plasma' | 'ice' | 'debris';
 
 export interface Hazard {
   type: HazardType;
@@ -59,6 +59,7 @@ export interface SectorLevel {
   objectives: Objective[];
   plasmaSeeds: number;
   iceSeeds: number;
+  debrisSeeds: number;
   pulseHammerCharges: number;
   techPointReward: number;
 }

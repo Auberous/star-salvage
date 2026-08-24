@@ -1,82 +1,233 @@
-import React, { useEffect, useRef } from 'react';
-import { Animated, Easing, StyleSheet, View } from 'react-native';
+import React, { useEffect, useMemo, useRef } from 'react';
+import { Animated, Easing, StyleSheet, Text, View } from 'react-native';
+import Svg, { Defs, LinearGradient, Path, Stop } from 'react-native-svg';
 import { colors } from '../theme/colors';
 import RexCharacter, { RexState } from './RexCharacter';
 
-interface ChunkLayout {
-  style: { top: number; left: number; width: number; height: number; rotate: string };
-  driftX: number;
-  driftY: number;
-  driftRotate: number;
+// Rock silhouettes are generated per chunk rather than reused from a small
+// set, so the heap never reads as a repeating tile pattern.
+function rockPath(rand: () => number): string {
+  const points = 9 + Math.floor(rand() * 3);
+  const pts: string[] = [];
+  for (let i = 0; i < points; i++) {
+    const a = (i / points) * Math.PI * 2 + (rand() - 0.5) * 0.3;
+    const r = 0.58 + rand() * 0.42;
+    const x = 50 + Math.cos(a) * r * 48;
+    const y = 50 + Math.sin(a) * r * 46;
+    pts.push(`${x.toFixed(1)} ${y.toFixed(1)}`);
+  }
+  return `M${pts.join(' L')} Z`;
 }
 
-// Debris chunks arranged to visually bury Rex-42 at the start of a level.
-// Each one flies away as objective progress crosses its threshold — this is
-// the "rocks collapsing to reveal the King" beat from Royal Match.
-const CHUNKS: ChunkLayout[] = [
-  { style: { top: 4, left: 10, width: 46, height: 34, rotate: '-8deg' }, driftX: -70, driftY: -60, driftRotate: -50 },
-  { style: { top: 0, left: 66, width: 50, height: 30, rotate: '6deg' }, driftX: 80, driftY: -70, driftRotate: 60 },
-  { style: { top: 40, left: 0, width: 34, height: 60, rotate: '3deg' }, driftX: -90, driftY: 20, driftRotate: -40 },
-  { style: { top: 36, left: 100, width: 36, height: 58, rotate: '-4deg' }, driftX: 90, driftY: 10, driftRotate: 45 },
-  { style: { top: 70, left: 40, width: 60, height: 30, rotate: '2deg' }, driftX: 20, driftY: 90, driftRotate: 30 },
-];
+const PANEL_H = 172;
 
-export default function RubbleReveal({ progress, rexState }: { progress: number; rexState: RexState }) {
-  const anims = useRef(CHUNKS.map(() => new Animated.Value(0))).current;
+interface Rock {
+  key: number;
+  x: number;
+  y: number;
+  scale: number;
+  rot: number;
+  path: string;
+  tone: number; // 0..1 => which gradient
+  driftX: number;
+  driftY: number;
+  driftRot: number;
+  threshold: number;
+}
+
+// Deterministic pseudo-random so the pile looks hand-placed but is stable
+// across re-renders.
+function rng(seed: number) {
+  let s = seed;
+  return () => {
+    s = (s * 1664525 + 1013904223) % 4294967296;
+    return s / 4294967296;
+  };
+}
+
+function buildRocks(width: number): Rock[] {
+  const rand = rng(20260824);
+  const rocks: Omit<Rock, 'threshold' | 'key'>[] = [];
+  const rexCx = width / 2;
+  const rexCy = PANEL_H * 0.56;
+
+  // Dense overlapping heap. Rows are offset and oversized so chunks pile on
+  // top of each other with no background showing through.
+  const rows = [
+    { y: -22, count: 6, size: 78 },
+    { y: 6, count: 7, size: 74 },
+    { y: 40, count: 7, size: 76 },
+    { y: 74, count: 6, size: 80 },
+    { y: 108, count: 7, size: 74 },
+    { y: 138, count: 6, size: 70 },
+  ];
+
+  // Rex sits in a cleared pocket so he stays readable through the rubble —
+  // trapped and framed by debris rather than hidden under it.
+  const POCKET_RX = 46;
+  const POCKET_RY = 54;
+  const pocketCy = rexCy - 6;
+
+  for (const row of rows) {
+    for (let i = 0; i < row.count; i++) {
+      const slot = width / (row.count - 1);
+      const x = i * slot - row.size / 2 + (rand() - 0.5) * slot * 0.5;
+      const y = row.y + (rand() - 0.5) * 20;
+      const scale = (row.size / 100) * (0.85 + rand() * 0.5);
+
+      const cx = x + (100 * scale) / 2;
+      const cy = y + (100 * scale) / 2;
+      const nx = (cx - rexCx) / POCKET_RX;
+      const ny = (cy - pocketCy) / POCKET_RY;
+      if (nx * nx + ny * ny < 1) continue; // inside the pocket — leave it clear
+
+      rocks.push({
+        x,
+        y,
+        scale,
+        rot: rand() * 360,
+        path: rockPath(rand),
+        tone: rand(),
+        driftX: 0,
+        driftY: 0,
+        driftRot: 0,
+      });
+    }
+  }
+
+  // Clear nearest-to-Rex first so he is progressively uncovered, and throw
+  // each chunk outward along the vector away from him.
+  const withDist = rocks.map((r) => {
+    const cx = r.x + (100 * r.scale) / 2;
+    const cy = r.y + (100 * r.scale) / 2;
+    const dx = cx - rexCx;
+    const dy = cy - rexCy;
+    return { r, dist: Math.hypot(dx, dy), dx, dy };
+  });
+  withDist.sort((a, b) => a.dist - b.dist);
+
+  return withDist.map(({ r, dx, dy, dist }, i) => {
+    const len = Math.max(dist, 1);
+    const push = 210 + Math.random() * 0;
+    return {
+      ...r,
+      key: i,
+      driftX: (dx / len) * push + (r.tone - 0.5) * 60,
+      driftY: (dy / len) * push - 120, // bias upward so it reads as blasting away
+      driftRot: (r.tone - 0.5) * 420,
+      threshold: i / withDist.length,
+    };
+  });
+}
+
+interface Props {
+  progress: number; // 0..1 across the level's objectives
+  rexState: RexState;
+  sectorName: string;
+  objectiveLabel: string;
+}
+
+export default function RubbleReveal({ progress, rexState, sectorName, objectiveLabel }: Props) {
+  const [width, setWidth] = React.useState(0);
+  const rocks = useMemo(() => (width > 0 ? buildRocks(width) : []), [width]);
+  const anims = useRef<Animated.Value[]>([]);
+  const barAnim = useRef(new Animated.Value(0)).current;
+
+  if (anims.current.length !== rocks.length) {
+    anims.current = rocks.map((_, i) => anims.current[i] ?? new Animated.Value(0));
+  }
 
   useEffect(() => {
-    CHUNKS.forEach((_, i) => {
-      const threshold = (i + 1) / CHUNKS.length;
-      if (progress >= threshold) {
-        Animated.timing(anims[i], {
+    rocks.forEach((rock, i) => {
+      const anim = anims.current[i];
+      if (!anim) return;
+      // @ts-expect-error _value is the pragmatic way to avoid restarting a
+      // chunk that has already blasted away.
+      const already = anim.__getValue ? anim.__getValue() : 0;
+      if (progress >= rock.threshold && already < 1) {
+        Animated.timing(anim, {
           toValue: 1,
-          duration: 500,
-          delay: i * 70,
-          easing: Easing.out(Easing.quad),
+          duration: 620,
+          delay: 40,
+          easing: Easing.out(Easing.cubic),
           useNativeDriver: true,
         }).start();
       }
     });
+  }, [progress, rocks]);
+
+  useEffect(() => {
+    Animated.spring(barAnim, {
+      toValue: Math.min(1, progress),
+      friction: 9,
+      tension: 60,
+      useNativeDriver: false,
+    }).start();
   }, [progress]);
 
+  const rexSize = Math.min(112, PANEL_H * 0.72);
+
   return (
-    <View style={styles.container}>
-      <View style={styles.rexWrap}>
-        <RexCharacter state={rexState} size={72} />
+    <View style={styles.container} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
+      {/* Rex sits behind the rubble so chunks genuinely occlude him */}
+      <View style={styles.rexLayer} pointerEvents="none">
+        <RexCharacter state={rexState} size={rexSize} />
       </View>
 
-      {CHUNKS.map((chunk, i) => {
-        const anim = anims[i];
-        const translateX = anim.interpolate({ inputRange: [0, 1], outputRange: [0, chunk.driftX] });
-        const translateY = anim.interpolate({ inputRange: [0, 1], outputRange: [0, chunk.driftY] });
-        const rotate = anim.interpolate({ inputRange: [0, 1], outputRange: ['0deg', `${chunk.driftRotate}deg`] });
-        const opacity = anim.interpolate({ inputRange: [0, 0.8, 1], outputRange: [1, 1, 0] });
+      {rocks.map((rock, i) => {
+        const anim = anims.current[i];
+        const w = 100 * rock.scale;
+        const h = 100 * rock.scale;
         return (
           <Animated.View
-            key={i}
+            key={rock.key}
             pointerEvents="none"
-            style={[
-              styles.chunk,
-              {
-                top: chunk.style.top,
-                left: chunk.style.left,
-                width: chunk.style.width,
-                height: chunk.style.height,
-                opacity,
-                transform: [
-                  { translateX },
-                  { translateY },
-                  { rotate: chunk.style.rotate },
-                  { rotate },
-                ],
-              },
-            ]}
-          />
+            style={{
+              position: 'absolute',
+              left: rock.x,
+              top: rock.y,
+              width: w,
+              height: h,
+              opacity: anim.interpolate({ inputRange: [0, 0.55, 1], outputRange: [1, 1, 0] }),
+              transform: [
+                { translateX: anim.interpolate({ inputRange: [0, 1], outputRange: [0, rock.driftX] }) },
+                { translateY: anim.interpolate({ inputRange: [0, 1], outputRange: [0, rock.driftY] }) },
+                {
+                  rotate: anim.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [`${rock.rot}deg`, `${rock.rot + rock.driftRot}deg`],
+                  }),
+                },
+              ],
+            }}
+          >
+            <Svg width={w} height={h} viewBox="0 0 100 100">
+              <Defs>
+                <LinearGradient id={`rk${rock.key}`} x1="0" y1="0" x2="0.4" y2="1">
+                  <Stop offset="0" stopColor={rock.tone < 0.4 ? '#7A6650' : rock.tone < 0.75 ? '#626B7F' : '#8E7A5F'} />
+                  <Stop offset="1" stopColor={rock.tone < 0.4 ? '#392E23' : rock.tone < 0.75 ? '#2A3140' : '#4A3D2E'} />
+                </LinearGradient>
+              </Defs>
+              <Path d={rock.path} fill={`url(#rk${rock.key})`} stroke="#17130F" strokeWidth={0.8} />
+              <Path d={rock.path} fill="none" stroke="#FFFFFF" strokeOpacity={0.16} strokeWidth={0.7} />
+            </Svg>
+          </Animated.View>
         );
       })}
 
-      <View style={styles.progressTrack}>
-        <View style={[styles.progressFill, { width: `${Math.min(100, Math.round(progress * 100))}%` }]} />
+      {/* framing + objective readout */}
+      <View style={styles.header} pointerEvents="none">
+        <Text style={styles.sector}>{sectorName}</Text>
+        <Text style={styles.objective}>{objectiveLabel}</Text>
+      </View>
+
+      <View style={styles.progressTrack} pointerEvents="none">
+        <Animated.View
+          style={[
+            styles.progressFill,
+            { width: barAnim.interpolate({ inputRange: [0, 1], outputRange: ['0%', '100%'] }) },
+          ]}
+        />
       </View>
     </View>
   );
@@ -84,40 +235,58 @@ export default function RubbleReveal({ progress, rexState }: { progress: number;
 
 const styles = StyleSheet.create({
   container: {
-    height: 150,
-    marginHorizontal: 16,
-    marginBottom: 6,
-    borderRadius: 18,
-    backgroundColor: colors.backgroundAlt,
+    height: PANEL_H,
+    marginHorizontal: 12,
+    marginBottom: 8,
+    borderRadius: 20,
+    backgroundColor: '#0E1524',
     borderWidth: 1,
     borderColor: colors.panelBorder,
     overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  rexWrap: {
-    marginTop: -6,
-  },
-  chunk: {
+  rexLayer: {
     position: 'absolute',
-    backgroundColor: '#3A4459',
-    borderWidth: 2,
-    borderColor: colors.accentWarm,
-    borderRadius: 6,
+    top: PANEL_H * 0.56 - 56,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  header: {
+    position: 'absolute',
+    top: 8,
+    left: 12,
+  },
+  sector: {
+    color: colors.textPrimary,
+    fontSize: 15,
+    fontWeight: '900',
+    textShadowColor: '#000',
+    textShadowRadius: 6,
+  },
+  objective: {
+    color: colors.accent,
+    fontSize: 11,
+    fontWeight: '700',
+    marginTop: 1,
+    textShadowColor: '#000',
+    textShadowRadius: 6,
   },
   progressTrack: {
     position: 'absolute',
-    bottom: 10,
-    left: 20,
-    right: 20,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: colors.panel,
+    bottom: 9,
+    left: 14,
+    right: 14,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: '#000',
+    borderWidth: 1,
+    borderColor: colors.panelBorder,
     overflow: 'hidden',
   },
   progressFill: {
     height: '100%',
-    borderRadius: 3,
+    borderRadius: 4,
     backgroundColor: colors.accent,
   },
 });
