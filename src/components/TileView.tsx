@@ -1,6 +1,8 @@
 import React, { useEffect, useRef } from 'react';
 import { Animated, Easing, PanResponder, StyleSheet, View } from 'react-native';
 import Svg, { Circle, Defs, G, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
+
+const AnimatedRect = Animated.createAnimatedComponent(Rect);
 import { colors } from '../theme/colors';
 import { Tile, TileKind } from '../types/game';
 
@@ -59,13 +61,18 @@ interface Props {
   col: number;
   selected: boolean;
   shakeToken: number; // increments to trigger a brief "that didn't work" shake
+  /** Increments when this tile takes part in a match (or a splash hit on
+   * adjacent debris) — triggers a bright flash a beat before it clears, so
+   * the link is visible before the board eats it. */
+  flashToken: number;
+  flashKind: 'match' | 'splash' | null;
   onPress: (row: number, col: number) => void;
   onSwipe: (row: number, col: number, dir: SwipeDir) => void;
 }
 
 const SWIPE_THRESHOLD = 12;
 
-function TileView({ tile, size, row, col, selected, shakeToken, onPress, onSwipe }: Props) {
+function TileView({ tile, size, row, col, selected, shakeToken, flashToken, flashKind, onPress, onSwipe }: Props) {
   const gap = 3;
   const cell = size - gap * 2;
 
@@ -73,6 +80,8 @@ function TileView({ tile, size, row, col, selected, shakeToken, onPress, onSwipe
   const shake = useRef(new Animated.Value(0)).current;
   const press = useRef(new Animated.Value(1)).current;
   const spawn = useRef(new Animated.Value(0)).current;
+  const flash = useRef(new Animated.Value(0)).current;
+  const flashPop = useRef(new Animated.Value(1)).current;
 
   // Tiles pop into place instead of appearing instantly.
   useEffect(() => {
@@ -97,6 +106,19 @@ function TileView({ tile, size, row, col, selected, shakeToken, onPress, onSwipe
       Animated.spring(pulse, { toValue: 1, friction: 7, useNativeDriver: true }).start();
     }
   }, [selected]);
+
+  useEffect(() => {
+    if (!flashToken) return;
+    flash.setValue(0);
+    flashPop.setValue(1);
+    Animated.timing(flash, { toValue: 1, duration: 90, useNativeDriver: true }).start(() => {
+      Animated.timing(flash, { toValue: 0, duration: 140, useNativeDriver: true }).start();
+    });
+    Animated.sequence([
+      Animated.timing(flashPop, { toValue: 1.16, duration: 90, easing: Easing.out(Easing.quad), useNativeDriver: true }),
+      Animated.timing(flashPop, { toValue: 1, duration: 140, easing: Easing.in(Easing.quad), useNativeDriver: true }),
+    ]).start();
+  }, [flashToken]);
 
   useEffect(() => {
     if (!shakeToken) return;
@@ -149,7 +171,7 @@ function TileView({ tile, size, row, col, selected, shakeToken, onPress, onSwipe
           width: cell,
           height: cell,
           transform: [
-            { scale: Animated.multiply(Animated.multiply(pulse, press), spawn) },
+            { scale: Animated.multiply(Animated.multiply(Animated.multiply(pulse, press), spawn), flashPop) },
             { rotate },
           ],
         }}
@@ -265,6 +287,18 @@ function TileView({ tile, size, row, col, selected, shakeToken, onPress, onSwipe
               <Circle cx="78" cy="22" r="5" fill="#fff" />
             </G>
           )}
+
+          {/* match flash — bright pulse a beat before this tile clears,
+              so the link is visible instead of tiles just vanishing */}
+          <AnimatedRect
+            x="2"
+            y="2"
+            width="96"
+            height="96"
+            rx="24"
+            fill={flashKind === 'splash' ? colors.accentWarm : '#FFFFFF'}
+            opacity={flash}
+          />
         </Svg>
       </Animated.View>
     </View>

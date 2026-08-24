@@ -3,8 +3,12 @@ export const REX_LINES = {
     "Rex-42 online. Try not to short-circuit anything, meatbag.",
     "Back in the field! Let's patch this place up.",
   ],
+  trapped: [
+    "It's heavy — get this off me before it stacks higher!",
+    "Every second this piles up! Clear me a gap!",
+  ],
   bigCascade: [
-    "Whoa, chain reaction! I felt that in my chassis.",
+    "Whoa, chain reaction! I felt the weight shift!",
     "Now THAT'S efficient repair work.",
   ],
   plasmaCleared: [
@@ -19,7 +23,7 @@ export const REX_LINES = {
     "Coolant line's flowing again. Nice.",
   ],
   debrisCleared: [
-    "That's another chunk off me — keep going!",
+    "That's some weight off — keep going!",
     "I can move my arm again. Progress!",
     "Nice, the pile's shifting. Don't stop now.",
   ],
@@ -27,15 +31,28 @@ export const REX_LINES = {
     "Brace yourself — gravity's flipping!",
     "Whoa! Down is now sideways. Adjusting.",
   ],
+  surgeWarning: [
+    "Brace — more of the ceiling's coming down!",
+    "Incoming! That's a big one!",
+    "Whoa, the whole stack just shifted onto me!",
+  ],
   lowMoves: [
     "We're running low on moves, partner.",
   ],
-  levelWon: [
-    "Sector secured! Commander Holt will be pleased.",
-    "Systems green across the board. Great work.",
+  danger: [
+    "I— I can't hold this much longer...",
+    "The weight's getting critical! Hurry!",
   ],
-  levelLost: [
-    "Out of moves — but the station's not going anywhere. Try again?",
+  freed: [
+    "I'm free! You actually did it!",
+    "Weight's off — I can breathe again! Great work.",
+  ],
+  crushed: [
+    "Ngh— it's too heavy... can't hold—",
+    "The pile won — but I'll be fine. Probably. Try again?",
+  ],
+  outOfMoves: [
+    "Out of moves and still buried — one more attempt?",
   ],
   idle: [
     "Scanning for your next move...",

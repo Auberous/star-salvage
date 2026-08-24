@@ -230,8 +230,9 @@ function Eyes({ state, color }: { state: RexState; color: string }) {
         <Circle cx="59" cy="35" r="6.4" fill={color} />
         <Circle cx="42.6" cy="33" r="2.2" fill="#FFF" />
         <Circle cx="60.6" cy="33" r="2.2" fill="#FFF" />
-        <Path d="M34 26 L46 29" stroke={color} strokeWidth="2.6" strokeLinecap="round" />
-        <Path d="M66 26 L54 29" stroke={color} strokeWidth="2.6" strokeLinecap="round" />
+        {/* inner ends raised — distressed, not angry */}
+        <Path d="M34 29.5 L46 25.5" stroke={color} strokeWidth="2.6" strokeLinecap="round" />
+        <Path d="M66 29.5 L54 25.5" stroke={color} strokeWidth="2.6" strokeLinecap="round" />
       </G>
     );
   }
@@ -242,8 +243,8 @@ function Eyes({ state, color }: { state: RexState; color: string }) {
         <Ellipse cx="59" cy="36" rx="5" ry="5.6" fill={color} />
         <Circle cx="42.4" cy="34.2" r="1.8" fill="#FFF" />
         <Circle cx="60.4" cy="34.2" r="1.8" fill="#FFF" />
-        <Path d="M35 28 L46 30.5" stroke={color} strokeWidth="2.4" strokeLinecap="round" />
-        <Path d="M65 28 L54 30.5" stroke={color} strokeWidth="2.4" strokeLinecap="round" />
+        <Path d="M35 30.5 L46 27.5" stroke={color} strokeWidth="2.4" strokeLinecap="round" />
+        <Path d="M65 30.5 L54 27.5" stroke={color} strokeWidth="2.4" strokeLinecap="round" />
       </G>
     );
   }

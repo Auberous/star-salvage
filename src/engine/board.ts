@@ -165,6 +165,9 @@ export interface ClearResult {
     debrisHit: number;
     debrisCleared: number;
   };
+  /** Debris tiles hit by splash (adjacent to a match, not matched directly) —
+   * exposed so the UI can flash them alongside the match itself. */
+  splashedPositions: Position[];
 }
 
 /** Clears matched cells. A hazard on a matched cell absorbs one hit instead
@@ -259,7 +262,12 @@ export function clearMatches(grid: Grid, matched: Set<string>): ClearResult {
     next[row][col] = null;
   }
 
-  return { grid: next, clearedByKind, hazardHits };
+  const splashedPositions: Position[] = [...splashed].map((key) => {
+    const [row, col] = key.split(',').map(Number);
+    return { row, col };
+  });
+
+  return { grid: next, clearedByKind, hazardHits, splashedPositions };
 }
 
 /** Drops remaining tiles in the gravity direction and refills empty cells
@@ -342,6 +350,65 @@ export function resolveBoard(startGrid: Grid, dir: GravityDir): ResolveResult {
   }
 
   return { grid, cascades, clearedByKind, hazardHits };
+}
+
+export interface ResolveStep {
+  /** Positions that matched this cascade — flash these before clearing. */
+  matchedPositions: Position[];
+  /** Debris hit by splash from this cascade's match — flash these too. */
+  splashedPositions: Position[];
+  /** Board state after this cascade's clear + gravity settle. */
+  grid: Grid;
+  clearedByKind: Partial<Record<TileKind, number>>;
+  hazardHits: ClearResult['hazardHits'];
+}
+
+/** Same resolution as resolveBoard, but returns one entry per cascade instead
+ * of collapsing straight to the final state — the caller can await a beat
+ * between steps so each match visibly flashes before it clears. */
+export function resolveBoardSteps(startGrid: Grid, dir: GravityDir): ResolveStep[] {
+  const steps: ResolveStep[] = [];
+  let grid = startGrid;
+
+  // eslint-disable-next-line no-constant-condition
+  for (;;) {
+    const matched = findMatches(grid);
+    if (matched.size === 0) break;
+    const result = clearMatches(grid, matched);
+    grid = applyGravity(result.grid, dir);
+    steps.push({
+      matchedPositions: [...matched].map((key) => {
+        const [row, col] = key.split(',').map(Number);
+        return { row, col };
+      }),
+      splashedPositions: result.splashedPositions,
+      grid,
+      clearedByKind: result.clearedByKind,
+      hazardHits: result.hazardHits,
+    });
+  }
+
+  return steps;
+}
+
+/** Drops `count` new debris chunks onto random hazard-free tiles — used when
+ * a surge collapse knocks fresh rubble loose onto the board. */
+export function dropSurgeDebris(grid: Grid, count: number): Grid {
+  const rows = grid.length;
+  const cols = grid[0].length;
+  const next = grid.map((r) => r.slice());
+  const candidates: Position[] = [];
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < cols; col++) {
+      if (next[row][col] && !next[row][col]!.hazard) candidates.push({ row, col });
+    }
+  }
+  shuffle(candidates);
+  for (let i = 0; i < count && i < candidates.length; i++) {
+    const { row, col } = candidates[i];
+    next[row][col] = { ...next[row][col]!, hazard: { type: 'debris', hp: 2 } };
+  }
+  return next;
 }
 
 /** Clears a 3x3 area centered on (row, col) — the Pulse Hammer power-up. */

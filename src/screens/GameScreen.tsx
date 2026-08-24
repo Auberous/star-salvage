@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Dimensions,
   LayoutAnimation,
@@ -11,7 +11,7 @@ import {
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { colors } from '../theme/colors';
-import { GRAVITY_SHIFT_INTERVAL } from '../data/sectors';
+import { GRAVITY_SHIFT_INTERVAL, LOAD_PER_DEBRIS_CLEARED } from '../data/sectors';
 import { randomRexLine } from '../data/rexLines';
 import BoardView from '../components/BoardView';
 import HUD from '../components/HUD';
@@ -24,8 +24,9 @@ import {
   applyGravity,
   clearArea,
   createBoard,
+  dropSurgeDebris,
   isAdjacent,
-  resolveBoard,
+  resolveBoardSteps,
   seedHazards,
   swapCells,
 } from '../engine/board';
@@ -53,6 +54,16 @@ const DIR_OFFSET: Record<SwipeDir, { dr: number; dc: number }> = {
   right: { dr: 0, dc: 1 },
 };
 
+const FLASH_DURATION = 190;
+const FALL_DURATION = 230;
+const DANGER_FRACTION = 0.72;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+type GameOverReason = 'won' | 'crushed' | 'outOfMoves' | null;
+
 export default function GameScreen({ sector, onExit }: Props) {
   const level = sector.level;
   const cellSize = Math.floor(Math.min(SCREEN_WIDTH - 32, 420) / level.cols);
@@ -64,156 +75,193 @@ export default function GameScreen({ sector, onExit }: Props) {
   const [movesLeft, setMovesLeft] = useState(level.moveLimit);
   const [movesMade, setMovesMade] = useState(0);
   const [gravity, setGravity] = useState<GravityDir>('down');
-  const [progress, setProgress] = useState<Record<string, number>>({});
+  const [load, setLoad] = useState(level.startLoad);
   const [techPointsEarned, setTechPointsEarned] = useState(0);
-  const [rexMessage, setRexMessage] = useState(randomRexLine('greeting'));
+  const [rexMessage, setRexMessage] = useState(randomRexLine('trapped'));
   const [rexState, setRexState] = useState<RexState>('trouble');
   const [hammerActive, setHammerActive] = useState(false);
   const [hammerCharges, setHammerCharges] = useState(level.pulseHammerCharges);
   const [busy, setBusy] = useState(false);
-  const [gameOver, setGameOver] = useState<'won' | 'lost' | null>(null);
+  const [gameOver, setGameOver] = useState<GameOverReason>(null);
   const [shake, setShake] = useState<{ positions: Position[]; token: number }>({ positions: [], token: 0 });
+  const [flash, setFlash] = useState<{ matched: Position[]; splashed: Position[]; token: number }>({
+    matched: [],
+    splashed: [],
+    token: 0,
+  });
 
-  const progressRef = useRef(progress);
-  progressRef.current = progress;
-
-  // Rex greets you looking worried about the mess, then settles into idle.
+  // Rex greets you straining under the pile, then settles into idle.
   useEffect(() => {
     const t = setTimeout(() => setRexState('idle'), 1400);
     return () => clearTimeout(t);
   }, []);
 
-  const objectiveKey = useCallback((hazard?: string, kind?: string) => {
-    return hazard ? `hazard:${hazard}` : `kind:${kind}`;
-  }, []);
+  const capacityFraction = load / level.capacity;
+  const danger = capacityFraction >= DANGER_FRACTION;
+  const freedProgress = Math.min(1, Math.max(0, 1 - load / level.startLoad));
+  const loadLabel = `${Math.max(0, Math.round(load))} / ${level.capacity} LOAD`;
 
-  const overallProgress = useMemo(() => {
-    if (level.objectives.length === 0) return 0;
-    const total = level.objectives.reduce((sum, o) => {
-      const key = objectiveKey(o.hazard, o.kind);
-      const current = Math.min(progress[key] ?? 0, o.target);
-      return sum + current / o.target;
-    }, 0);
-    return total / level.objectives.length;
-  }, [progress, level.objectives, objectiveKey]);
+  // Runs one full move: the swap/hammer clear, every cascade it triggers
+  // (flashing the match, then the fall), plasma spread, and finally the
+  // ceiling's drip + any surge — all values are passed in explicitly so nothing
+  // here depends on stale state read after an await.
+  const runMove = useCallback(
+    async (opts: {
+      swappedGrid: Grid;
+      dir: GravityDir;
+      movesMadeStart: number;
+      movesLeftStart: number;
+      loadStart: number;
+      costsMove: boolean;
+    }) => {
+      const { swappedGrid, dir, movesMadeStart, movesLeftStart, loadStart, costsMove } = opts;
 
-  const objectiveSummary = useMemo(
-    () =>
-      level.objectives
-        .map((o) => {
-          const key = objectiveKey(o.hazard, o.kind);
-          const current = Math.min(progress[key] ?? 0, o.target);
-          const label =
-            o.type === 'clearHazard'
-              ? o.hazard === 'plasma'
-                ? 'Contain plasma'
-                : o.hazard === 'ice'
-                  ? 'Thaw ice'
-                  : 'Clear debris'
-              : `Collect ${o.kind}`;
-          return `${label} ${current}/${o.target}`;
-        })
-        .join('   ·   '),
-    [level.objectives, progress, objectiveKey]
-  );
-
-  const checkObjectives = useCallback(
-    (nextProgress: Record<string, number>) => {
-      return level.objectives.every((o) => {
-        const key = objectiveKey(o.hazard, o.kind);
-        return (nextProgress[key] ?? 0) >= o.target;
-      });
-    },
-    [level.objectives, objectiveKey]
-  );
-
-  const applyResolution = useCallback(
-    (startGrid: Grid, dir: GravityDir) => {
-      const result = resolveBoard(startGrid, dir);
-
-      const nextProgress = { ...progressRef.current };
-      for (const [kind, count] of Object.entries(result.clearedByKind)) {
-        const key = objectiveKey(undefined, kind);
-        nextProgress[key] = (nextProgress[key] ?? 0) + (count ?? 0);
-      }
-      if (result.hazardHits.plasmaCleared > 0) {
-        const key = objectiveKey('plasma');
-        nextProgress[key] = (nextProgress[key] ?? 0) + result.hazardHits.plasmaCleared;
-      }
-      if (result.hazardHits.iceCleared > 0) {
-        const key = objectiveKey('ice');
-        nextProgress[key] = (nextProgress[key] ?? 0) + result.hazardHits.iceCleared;
-      }
-      if (result.hazardHits.debrisCleared > 0) {
-        const key = objectiveKey('debris');
-        nextProgress[key] = (nextProgress[key] ?? 0) + result.hazardHits.debrisCleared;
-      }
-      progressRef.current = nextProgress;
-      setProgress(nextProgress);
-
-      if (result.cascades > 0) {
-        Haptics.impactAsync(
-          result.cascades >= 3 ? Haptics.ImpactFeedbackStyle.Heavy : Haptics.ImpactFeedbackStyle.Light
-        ).catch(() => {});
-      }
-
-      if (result.cascades >= 3) {
-        setRexMessage(randomRexLine('bigCascade'));
-      } else if (result.hazardHits.plasmaCleared > 0) {
-        setRexMessage(randomRexLine('plasmaCleared'));
-      } else if (result.hazardHits.iceCleared > 0) {
-        setRexMessage(randomRexLine('iceCleared'));
-      } else if (result.hazardHits.debrisCleared > 0) {
-        setRexMessage(randomRexLine('debrisCleared'));
-      } else if (result.hazardHits.iceHit > 0) {
-        setRexMessage(randomRexLine('iceCracked'));
-      }
-
-      setTechPointsEarned((prev) => prev + result.cascades * 5);
-
-      return { grid: result.grid, nextProgress };
-    },
-    [objectiveKey]
-  );
-
-  const finishMove = useCallback(
-    (settledGrid: Grid, nextProgress: Record<string, number>, newMovesLeft: number) => {
-      // Plasma spreads once the board has settled.
-      const spreadResult = spreadPlasma(settledGrid);
+      setBusy(true);
+      setSelected(null);
 
       LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-      setGrid(spreadResult.grid);
+      setGrid(swappedGrid);
+      await sleep(110);
 
-      const won = checkObjectives(nextProgress);
-      if (won) {
+      let currentGrid = swappedGrid;
+      let currentLoad = loadStart;
+      let cascades = 0;
+      let debrisClearedTotal = 0;
+      let plasmaClearedTotal = 0;
+      let iceClearedTotal = 0;
+      let iceHitTotal = 0;
+
+      const steps = resolveBoardSteps(swappedGrid, dir);
+      for (const step of steps) {
+        cascades++;
+
+        if (step.matchedPositions.length > 0 || step.splashedPositions.length > 0) {
+          setFlash({
+            matched: step.matchedPositions,
+            splashed: step.splashedPositions,
+            token: Date.now() + cascades,
+          });
+          await sleep(FLASH_DURATION);
+        }
+
+        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+        setGrid(step.grid);
+        setFlash({ matched: [], splashed: [], token: 0 });
+
+        const stepDebris = step.hazardHits.debrisCleared;
+        if (stepDebris > 0) {
+          currentLoad = Math.max(0, currentLoad - stepDebris * LOAD_PER_DEBRIS_CLEARED);
+          setLoad(currentLoad);
+          debrisClearedTotal += stepDebris;
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+        } else {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+        }
+        plasmaClearedTotal += step.hazardHits.plasmaCleared;
+        iceClearedTotal += step.hazardHits.iceCleared;
+        iceHitTotal += step.hazardHits.iceHit;
+
+        currentGrid = step.grid;
+        await sleep(FALL_DURATION);
+      }
+
+      // Plasma spreads once the board has settled.
+      const spreadResult = spreadPlasma(currentGrid);
+      if (spreadResult.spread > 0) {
+        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+      }
+      setGrid(spreadResult.grid);
+      currentGrid = spreadResult.grid;
+
+      // The ceiling doesn't care whether that was a swap or a power-up — it
+      // keeps shedding weight on a fixed cadence.
+      const newMovesMade = movesMadeStart + 1;
+      currentLoad = currentLoad + level.dripPerMove;
+
+      let surged = false;
+      let nextGravity = dir;
+      if (newMovesMade % GRAVITY_SHIFT_INTERVAL === 0) {
+        const idx = GRAVITY_ORDER.indexOf(dir);
+        nextGravity = GRAVITY_ORDER[(idx + 1) % GRAVITY_ORDER.length];
+        setGravity(nextGravity);
+      }
+
+      if (newMovesMade % level.surgeEvery === 0) {
+        surged = true;
+        currentLoad += level.surgeAmount;
+        const dropped = dropSurgeDebris(currentGrid, level.surgeDebris);
+        currentGrid = dropped;
+        await sleep(120);
+        LayoutAnimation.configureNext(LayoutAnimation.Presets.spring);
+        setGrid(currentGrid);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+      }
+
+      setLoad(currentLoad);
+      setMovesMade(newMovesMade);
+      const newMovesLeft = costsMove ? movesLeftStart - 1 : movesLeftStart;
+      if (costsMove) setMovesLeft(newMovesLeft);
+      setTechPointsEarned((prev) => prev + cascades * 5 + debrisClearedTotal * 2);
+
+      // Resolve the level outcome.
+      if (currentLoad <= 0) {
         setGameOver('won');
         setRexState('celebrate');
-        setRexMessage(randomRexLine('levelWon'));
+        setRexMessage(randomRexLine('freed'));
         setTechPointsEarned((prev) => prev + level.techPointReward);
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
         setBusy(false);
         return;
       }
 
-      if (newMovesLeft <= 0) {
-        setGameOver('lost');
+      if (currentLoad >= level.capacity) {
+        setGameOver('crushed');
         setRexState('defeated');
-        setRexMessage(randomRexLine('levelLost'));
+        setRexMessage(randomRexLine('crushed'));
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
         setBusy(false);
         return;
       }
 
-      if (newMovesLeft <= 3) {
-        setRexState('worried');
+      if (newMovesLeft <= 0) {
+        setGameOver('outOfMoves');
+        setRexState('defeated');
+        setRexMessage(randomRexLine('outOfMoves'));
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+        setBusy(false);
+        return;
+      }
+
+      // Not over — pick the most relevant thing for Rex to say, and set his
+      // mood from how close the pile is to crushing him.
+      const fraction = currentLoad / level.capacity;
+      if (fraction >= 0.85) setRexState('trouble');
+      else if (fraction >= 0.55) setRexState('worried');
+      else setRexState('idle');
+
+      if (surged) {
+        setRexMessage(randomRexLine('surgeWarning'));
+      } else if (newMovesMade % GRAVITY_SHIFT_INTERVAL === 0) {
+        setRexMessage(randomRexLine('gravityShift'));
+      } else if (cascades >= 3) {
+        setRexMessage(randomRexLine('bigCascade'));
+      } else if (debrisClearedTotal > 0) {
+        setRexMessage(randomRexLine('debrisCleared'));
+      } else if (plasmaClearedTotal > 0) {
+        setRexMessage(randomRexLine('plasmaCleared'));
+      } else if (iceClearedTotal > 0) {
+        setRexMessage(randomRexLine('iceCleared'));
+      } else if (iceHitTotal > 0) {
+        setRexMessage(randomRexLine('iceCracked'));
+      } else if (fraction >= 0.6) {
+        setRexMessage(randomRexLine('danger'));
+      } else if (newMovesLeft <= 3) {
         setRexMessage(randomRexLine('lowMoves'));
-      } else {
-        setRexState('idle');
       }
 
       setBusy(false);
     },
-    [checkObjectives, level.techPointReward]
+    [level]
   );
 
   // Shared by both tap-to-select and drag-to-swap: try swapping two
@@ -228,7 +276,7 @@ export default function GameScreen({ sector, onExit }: Props) {
       }
 
       const swapped = swapCells(grid, a, b);
-      const matchedAfterSwap = resolveBoard(swapped, gravity).cascades > 0;
+      const matchedAfterSwap = resolveBoardSteps(swapped, gravity).length > 0;
       setSelected(null);
 
       if (!matchedAfterSwap) {
@@ -243,55 +291,54 @@ export default function GameScreen({ sector, onExit }: Props) {
         return;
       }
 
-      setBusy(true);
-      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-      setGrid(swapped);
-
-      const newMovesMade = movesMade + 1;
-      const newMovesLeft = movesLeft - 1;
-      setMovesMade(newMovesMade);
-      setMovesLeft(newMovesLeft);
-
-      let nextGravity = gravity;
-      if (newMovesMade % GRAVITY_SHIFT_INTERVAL === 0) {
-        const idx = GRAVITY_ORDER.indexOf(gravity);
-        nextGravity = GRAVITY_ORDER[(idx + 1) % GRAVITY_ORDER.length];
-        setGravity(nextGravity);
-        setRexMessage(randomRexLine('gravityShift'));
-      }
-
-      const { grid: resolvedGrid, nextProgress } = applyResolution(swapped, nextGravity);
-      finishMove(resolvedGrid, nextProgress, newMovesLeft);
+      runMove({
+        swappedGrid: swapped,
+        dir: gravity,
+        movesMadeStart: movesMade,
+        movesLeftStart: movesLeft,
+        loadStart: load,
+        costsMove: true,
+      });
     },
-    [busy, gameOver, grid, gravity, movesLeft, movesMade, applyResolution, finishMove]
+    [busy, gameOver, grid, gravity, movesLeft, movesMade, load, runMove]
   );
+
+  // DEV-ONLY: lets scratch/shoot.js drive a swap directly, bypassing the
+  // web PanResponder/click-simulation gap. Harmless no-op on native.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    (window as any).__debugSwap = (a: Position, b: Position) => attemptSwap(a, b);
+    (window as any).__debugFindMatch = () => {
+      for (let r = 0; r < level.rows; r++) {
+        for (let c = 0; c < level.cols - 1; c++) {
+          const a = { row: r, col: c };
+          const b = { row: r, col: c + 1 };
+          const swapped = swapCells(grid, a, b);
+          if (resolveBoardSteps(swapped, gravity).length > 0) return { a, b };
+        }
+      }
+      return null;
+    };
+  }, [attemptSwap, grid, gravity, level.rows, level.cols]);
 
   const handleHammerTap = useCallback(
     (tapped: Position) => {
       setHammerActive(false);
       setHammerCharges((c) => c - 1);
-      setBusy(true);
-      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
 
       const cleared = clearArea(grid, tapped);
       const settled = applyGravity(cleared.grid, gravity);
-      const { grid: resolvedGrid, nextProgress } = applyResolution(settled, gravity);
 
-      const newMovesMade = movesMade + 1;
-      const newMovesLeft = movesLeft; // Pulse Hammer doesn't cost a move-limit tick
-      setMovesMade(newMovesMade);
-
-      let nextGravity = gravity;
-      if (newMovesMade % GRAVITY_SHIFT_INTERVAL === 0) {
-        const idx = GRAVITY_ORDER.indexOf(gravity);
-        nextGravity = GRAVITY_ORDER[(idx + 1) % GRAVITY_ORDER.length];
-        setGravity(nextGravity);
-        setRexMessage(randomRexLine('gravityShift'));
-      }
-
-      finishMove(resolvedGrid, nextProgress, newMovesLeft);
+      runMove({
+        swappedGrid: settled,
+        dir: gravity,
+        movesMadeStart: movesMade,
+        movesLeftStart: movesLeft,
+        loadStart: load,
+        costsMove: false, // Pulse Hammer doesn't cost a move-limit tick
+      });
     },
-    [grid, gravity, movesLeft, movesMade, applyResolution, finishMove]
+    [grid, gravity, movesLeft, movesMade, load, runMove]
   );
 
   const handleTilePress = useCallback(
@@ -336,15 +383,35 @@ export default function GameScreen({ sector, onExit }: Props) {
     [busy, gameOver, hammerActive, level.rows, level.cols, attemptSwap, handleHammerTap]
   );
 
-  const objectivesProgress = useMemo(() => progress, [progress]);
+  const overlayCopy = useMemo(() => {
+    switch (gameOver) {
+      case 'won':
+        return { title: 'REX IS FREE', body: `+${techPointsEarned} Tech Points earned`, button: 'Continue' };
+      case 'crushed':
+        return {
+          title: 'PILE WON THIS ROUND',
+          body: 'The load got too heavy. Give it another shot.',
+          button: 'Back to Station Map',
+        };
+      case 'outOfMoves':
+        return {
+          title: 'OUT OF MOVES',
+          body: 'Still pinned — but the station will hold. Try again?',
+          button: 'Back to Station Map',
+        };
+      default:
+        return null;
+    }
+  }, [gameOver, techPointsEarned]);
 
   return (
     <View style={styles.container}>
       <RubbleReveal
-        progress={overallProgress}
+        progress={freedProgress}
         rexState={rexState}
         sectorName={sector.name}
-        objectiveLabel={objectiveSummary}
+        loadLabel={loadLabel}
+        danger={danger && !gameOver}
       />
 
       <HUD
@@ -362,6 +429,7 @@ export default function GameScreen({ sector, onExit }: Props) {
           cellSize={cellSize}
           selected={selected}
           shake={shake}
+          flash={flash}
           onTilePress={handleTilePress}
           onTileSwipe={handleTileSwipe}
         />
@@ -373,25 +441,17 @@ export default function GameScreen({ sector, onExit }: Props) {
 
       <Confetti active={gameOver === 'won'} />
 
-      {gameOver && (
+      {gameOver && overlayCopy && (
         <View style={styles.overlay}>
           <View style={styles.overlayCard}>
             <RexCharacter state={gameOver === 'won' ? 'celebrate' : 'defeated'} size={72} />
-            <Text style={styles.overlayTitle}>
-              {gameOver === 'won' ? 'SECTOR REPAIRED' : 'OUT OF MOVES'}
-            </Text>
-            <Text style={styles.overlayBody}>
-              {gameOver === 'won'
-                ? `+${techPointsEarned} Tech Points earned`
-                : 'The station will hold. Give it another shot.'}
-            </Text>
+            <Text style={styles.overlayTitle}>{overlayCopy.title}</Text>
+            <Text style={styles.overlayBody}>{overlayCopy.body}</Text>
             <Pressable
               style={styles.overlayButton}
               onPress={() => onExit({ won: gameOver === 'won', techPointsEarned })}
             >
-              <Text style={styles.overlayButtonText}>
-                {gameOver === 'won' ? 'Continue' : 'Back to Station Map'}
-              </Text>
+              <Text style={styles.overlayButtonText}>{overlayCopy.button}</Text>
             </Pressable>
           </View>
         </View>

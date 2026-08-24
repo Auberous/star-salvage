@@ -41,22 +41,27 @@ export interface Position {
   col: number;
 }
 
-export type ObjectiveType = 'clearHazard' | 'collect';
-
-export interface Objective {
-  type: ObjectiveType;
-  hazard?: HazardType;
-  kind?: TileKind;
-  target: number;
-}
-
 export interface SectorLevel {
   id: string;
   sectorId: string;
   rows: number;
   cols: number;
   moveLimit: number;
-  objectives: Objective[];
+
+  /** Rex is pinned under a pile of debris. Every cell a match clears opens a
+   * gap the pile can slump into, so clearing tiles is what takes weight off
+   * him — while the ceiling keeps shedding more onto his back. */
+  startLoad: number;
+  /** Crush threshold: reaching this loses the level. */
+  capacity: number;
+  /** Weight added by the ceiling on every move. */
+  dripPerMove: number;
+  /** A heavier collapse lands every N moves. */
+  surgeEvery: number;
+  surgeAmount: number;
+  /** Debris chunks knocked loose onto the board by each surge. */
+  surgeDebris: number;
+
   plasmaSeeds: number;
   iceSeeds: number;
   debrisSeeds: number;

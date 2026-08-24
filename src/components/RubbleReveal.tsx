@@ -121,30 +121,41 @@ function buildRocks(width: number): Rock[] {
 }
 
 interface Props {
-  progress: number; // 0..1 across the level's objectives
+  /** 0..1 — how much of Rex's starting load has been cleared. Rises and
+   * falls live with every move (drip/surges push it back down). */
+  progress: number;
   rexState: RexState;
   sectorName: string;
-  objectiveLabel: string;
+  loadLabel: string;
+  /** True once load is closing in on capacity — pulses the frame red. */
+  danger: boolean;
 }
 
-export default function RubbleReveal({ progress, rexState, sectorName, objectiveLabel }: Props) {
+export default function RubbleReveal({ progress, rexState, sectorName, loadLabel, danger }: Props) {
   const [width, setWidth] = React.useState(0);
   const rocks = useMemo(() => (width > 0 ? buildRocks(width) : []), [width]);
   const anims = useRef<Animated.Value[]>([]);
   const barAnim = useRef(new Animated.Value(0)).current;
+  const dangerAnim = useRef(new Animated.Value(0)).current;
+  // Rocks only ever blow away — a surge pushing load back up must not undo
+  // an already-played "freed" beat, so thresholds key off the best progress
+  // reached so far, not the live value.
+  const maxProgressRef = useRef(0);
+  maxProgressRef.current = Math.max(maxProgressRef.current, progress);
 
   if (anims.current.length !== rocks.length) {
     anims.current = rocks.map((_, i) => anims.current[i] ?? new Animated.Value(0));
   }
 
   useEffect(() => {
+    const best = maxProgressRef.current;
     rocks.forEach((rock, i) => {
       const anim = anims.current[i];
       if (!anim) return;
       // @ts-expect-error _value is the pragmatic way to avoid restarting a
       // chunk that has already blasted away.
       const already = anim.__getValue ? anim.__getValue() : 0;
-      if (progress >= rock.threshold && already < 1) {
+      if (best >= rock.threshold && already < 1) {
         Animated.timing(anim, {
           toValue: 1,
           duration: 620,
@@ -158,17 +169,37 @@ export default function RubbleReveal({ progress, rexState, sectorName, objective
 
   useEffect(() => {
     Animated.spring(barAnim, {
-      toValue: Math.min(1, progress),
+      toValue: Math.min(1, Math.max(0, progress)),
       friction: 9,
       tension: 60,
       useNativeDriver: false,
     }).start();
   }, [progress]);
 
+  useEffect(() => {
+    if (danger) {
+      Animated.loop(
+        Animated.sequence([
+          Animated.timing(dangerAnim, { toValue: 1, duration: 420, useNativeDriver: false }),
+          Animated.timing(dangerAnim, { toValue: 0, duration: 420, useNativeDriver: false }),
+        ])
+      ).start();
+    } else {
+      dangerAnim.setValue(0);
+    }
+  }, [danger]);
+
   const rexSize = Math.min(112, PANEL_H * 0.72);
+  const borderColor = dangerAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [colors.panelBorder, colors.danger],
+  });
 
   return (
-    <View style={styles.container} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
+    <Animated.View
+      style={[styles.container, { borderColor }]}
+      onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
+    >
       {/* Rex sits behind the rubble so chunks genuinely occlude him */}
       <View style={styles.rexLayer} pointerEvents="none">
         <RexCharacter state={rexState} size={rexSize} />
@@ -215,21 +246,22 @@ export default function RubbleReveal({ progress, rexState, sectorName, objective
         );
       })}
 
-      {/* framing + objective readout */}
+      {/* framing + load readout */}
       <View style={styles.header} pointerEvents="none">
         <Text style={styles.sector}>{sectorName}</Text>
-        <Text style={styles.objective}>{objectiveLabel}</Text>
+        <Text style={[styles.objective, danger && { color: colors.danger }]}>{loadLabel}</Text>
       </View>
 
       <View style={styles.progressTrack} pointerEvents="none">
         <Animated.View
           style={[
             styles.progressFill,
+            danger && { backgroundColor: colors.danger },
             { width: barAnim.interpolate({ inputRange: [0, 1], outputRange: ['0%', '100%'] }) },
           ]}
         />
       </View>
-    </View>
+    </Animated.View>
   );
 }
 
