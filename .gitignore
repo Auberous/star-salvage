@@ -39,3 +39,6 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# derived single-file exports for Expo Snack testing — regenerate from src/
+/scratch

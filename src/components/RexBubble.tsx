@@ -1,12 +1,13 @@
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { colors } from '../theme/colors';
+import RexCharacter, { RexState } from './RexCharacter';
 
-export default function RexBubble({ message }: { message: string }) {
+export default function RexBubble({ message, state = 'idle' }: { message: string; state?: RexState }) {
   return (
     <View style={styles.row}>
-      <View style={styles.avatar}>
-        <Text style={styles.avatarText}>R</Text>
+      <View style={styles.avatarWrap}>
+        <RexCharacter state={state} size={44} />
       </View>
       <View style={styles.bubble}>
         <Text style={styles.name}>REX-42</Text>
@@ -19,25 +20,12 @@ export default function RexBubble({ message }: { message: string }) {
 const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
+    alignItems: 'center',
     paddingHorizontal: 16,
     paddingVertical: 10,
   },
-  avatar: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: colors.accent,
-    alignItems: 'center',
-    justifyContent: 'center',
+  avatarWrap: {
     marginRight: 10,
-    shadowColor: colors.accent,
-    shadowOpacity: 0.6,
-    shadowRadius: 6,
-  },
-  avatarText: {
-    fontWeight: '800',
-    color: colors.background,
   },
   bubble: {
     flex: 1,

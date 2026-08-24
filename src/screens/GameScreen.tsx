@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Dimensions,
   LayoutAnimation,
@@ -9,12 +9,15 @@ import {
   UIManager,
   View,
 } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import { colors } from '../theme/colors';
 import { GRAVITY_SHIFT_INTERVAL } from '../data/sectors';
 import { randomRexLine } from '../data/rexLines';
 import BoardView from '../components/BoardView';
 import HUD from '../components/HUD';
 import RexBubble from '../components/RexBubble';
+import RexCharacter, { RexState } from '../components/RexCharacter';
+import Confetti from '../components/Confetti';
 import {
   applyGravity,
   clearArea,
@@ -59,9 +62,16 @@ export default function GameScreen({ sector, onExit }: Props) {
   const [hammerCharges, setHammerCharges] = useState(level.pulseHammerCharges);
   const [busy, setBusy] = useState(false);
   const [gameOver, setGameOver] = useState<'won' | 'lost' | null>(null);
+  const [rexState, setRexState] = useState<RexState>('trouble');
 
   const progressRef = useRef(progress);
   progressRef.current = progress;
+
+  // Rex greets you looking worried about the mess, then settles into idle.
+  useEffect(() => {
+    const t = setTimeout(() => setRexState('idle'), 1400);
+    return () => clearTimeout(t);
+  }, []);
 
   const objectiveKey = useCallback((hazard?: string, kind?: string) => {
     return hazard ? `hazard:${hazard}` : `kind:${kind}`;
@@ -97,6 +107,12 @@ export default function GameScreen({ sector, onExit }: Props) {
       progressRef.current = nextProgress;
       setProgress(nextProgress);
 
+      if (result.cascades > 0) {
+        Haptics.impactAsync(
+          result.cascades >= 3 ? Haptics.ImpactFeedbackStyle.Heavy : Haptics.ImpactFeedbackStyle.Light
+        ).catch(() => {});
+      }
+
       if (result.cascades >= 3) {
         setRexMessage(randomRexLine('bigCascade'));
       } else if (result.hazardHits.plasmaCleared > 0) {
@@ -125,21 +141,28 @@ export default function GameScreen({ sector, onExit }: Props) {
       const won = checkObjectives(nextProgress);
       if (won) {
         setGameOver('won');
+        setRexState('celebrate');
         setRexMessage(randomRexLine('levelWon'));
         setTechPointsEarned((prev) => prev + level.techPointReward);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
         setBusy(false);
         return;
       }
 
       if (newMovesLeft <= 0) {
         setGameOver('lost');
+        setRexState('defeated');
         setRexMessage(randomRexLine('levelLost'));
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
         setBusy(false);
         return;
       }
 
       if (newMovesLeft <= 3) {
+        setRexState('worried');
         setRexMessage(randomRexLine('lowMoves'));
+      } else {
+        setRexState('idle');
       }
 
       setBusy(false);
@@ -258,11 +281,14 @@ export default function GameScreen({ sector, onExit }: Props) {
         />
       </View>
 
-      <RexBubble message={rexMessage} />
+      <RexBubble message={rexMessage} state={rexState} />
+
+      <Confetti active={gameOver === 'won'} />
 
       {gameOver && (
         <View style={styles.overlay}>
           <View style={styles.overlayCard}>
+            <RexCharacter state={gameOver === 'won' ? 'celebrate' : 'defeated'} size={72} />
             <Text style={styles.overlayTitle}>
               {gameOver === 'won' ? 'SECTOR REPAIRED' : 'OUT OF MOVES'}
             </Text>
@@ -332,6 +358,7 @@ const styles = StyleSheet.create({
     color: colors.accent,
     fontSize: 20,
     fontWeight: '800',
+    marginTop: 12,
     marginBottom: 8,
     letterSpacing: 1,
   },
