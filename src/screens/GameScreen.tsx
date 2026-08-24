@@ -17,7 +17,9 @@ import BoardView from '../components/BoardView';
 import HUD from '../components/HUD';
 import RexBubble from '../components/RexBubble';
 import RexCharacter, { RexState } from '../components/RexCharacter';
+import RubbleReveal from '../components/RubbleReveal';
 import Confetti from '../components/Confetti';
+import { SwipeDir } from '../components/TileView';
 import {
   applyGravity,
   clearArea,
@@ -44,6 +46,13 @@ interface Props {
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
+const DIR_OFFSET: Record<SwipeDir, { dr: number; dc: number }> = {
+  up: { dr: -1, dc: 0 },
+  down: { dr: 1, dc: 0 },
+  left: { dr: 0, dc: -1 },
+  right: { dr: 0, dc: 1 },
+};
+
 export default function GameScreen({ sector, onExit }: Props) {
   const level = sector.level;
   const cellSize = Math.floor(Math.min(SCREEN_WIDTH - 32, 420) / level.cols);
@@ -58,11 +67,12 @@ export default function GameScreen({ sector, onExit }: Props) {
   const [progress, setProgress] = useState<Record<string, number>>({});
   const [techPointsEarned, setTechPointsEarned] = useState(0);
   const [rexMessage, setRexMessage] = useState(randomRexLine('greeting'));
+  const [rexState, setRexState] = useState<RexState>('trouble');
   const [hammerActive, setHammerActive] = useState(false);
   const [hammerCharges, setHammerCharges] = useState(level.pulseHammerCharges);
   const [busy, setBusy] = useState(false);
   const [gameOver, setGameOver] = useState<'won' | 'lost' | null>(null);
-  const [rexState, setRexState] = useState<RexState>('trouble');
+  const [shake, setShake] = useState<{ positions: Position[]; token: number }>({ positions: [], token: 0 });
 
   const progressRef = useRef(progress);
   progressRef.current = progress;
@@ -76,6 +86,16 @@ export default function GameScreen({ sector, onExit }: Props) {
   const objectiveKey = useCallback((hazard?: string, kind?: string) => {
     return hazard ? `hazard:${hazard}` : `kind:${kind}`;
   }, []);
+
+  const overallProgress = useMemo(() => {
+    if (level.objectives.length === 0) return 0;
+    const total = level.objectives.reduce((sum, o) => {
+      const key = objectiveKey(o.hazard, o.kind);
+      const current = Math.min(progress[key] ?? 0, o.target);
+      return sum + current / o.target;
+    }, 0);
+    return total / level.objectives.length;
+  }, [progress, level.objectives, objectiveKey]);
 
   const checkObjectives = useCallback(
     (nextProgress: Record<string, number>) => {
@@ -170,66 +190,30 @@ export default function GameScreen({ sector, onExit }: Props) {
     [checkObjectives, level.techPointReward]
   );
 
-  const handleTilePress = useCallback(
-    (row: number, col: number) => {
+  // Shared by both tap-to-select and drag-to-swap: try swapping two
+  // adjacent cells, committing the move if it produces a match, or
+  // bouncing back with a shake if it doesn't.
+  const attemptSwap = useCallback(
+    (a: Position, b: Position) => {
       if (busy || gameOver) return;
-      const tapped: Position = { row, col };
-
-      if (hammerActive) {
-        setHammerActive(false);
-        setHammerCharges((c) => c - 1);
-        setBusy(true);
-        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-
-        const cleared = clearArea(grid, tapped);
-        const settled = applyGravity(cleared.grid, gravity);
-        const { grid: resolvedGrid, nextProgress } = applyResolution(settled, gravity);
-
-        const newMovesMade = movesMade + 1;
-        const newMovesLeft = movesLeft; // Pulse Hammer doesn't cost a move-limit tick
-        setMovesMade(newMovesMade);
-
-        let nextGravity = gravity;
-        if (newMovesMade % GRAVITY_SHIFT_INTERVAL === 0) {
-          const idx = GRAVITY_ORDER.indexOf(gravity);
-          nextGravity = GRAVITY_ORDER[(idx + 1) % GRAVITY_ORDER.length];
-          setGravity(nextGravity);
-          setRexMessage(randomRexLine('gravityShift'));
-        }
-
-        finishMove(resolvedGrid, nextProgress, newMovesLeft);
+      if (!isAdjacent(a, b)) {
+        setSelected(b);
         return;
       }
 
-      if (!selected) {
-        setSelected(tapped);
-        return;
-      }
-
-      if (selected.row === tapped.row && selected.col === tapped.col) {
-        setSelected(null);
-        return;
-      }
-
-      if (!isAdjacent(selected, tapped)) {
-        setSelected(tapped);
-        return;
-      }
-
-      // Attempt swap
-      const swapped = swapCells(grid, selected, tapped);
+      const swapped = swapCells(grid, a, b);
       const matchedAfterSwap = resolveBoard(swapped, gravity).cascades > 0;
-
       setSelected(null);
 
       if (!matchedAfterSwap) {
-        // Invalid swap — brief shake feel via layout animation revert.
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid).catch(() => {});
+        setShake({ positions: [a, b], token: Date.now() });
         LayoutAnimation.configureNext(LayoutAnimation.Presets.spring);
         setGrid(swapped);
         setTimeout(() => {
           LayoutAnimation.configureNext(LayoutAnimation.Presets.spring);
           setGrid(grid);
-        }, 120);
+        }, 140);
         return;
       }
 
@@ -253,13 +237,85 @@ export default function GameScreen({ sector, onExit }: Props) {
       const { grid: resolvedGrid, nextProgress } = applyResolution(swapped, nextGravity);
       finishMove(resolvedGrid, nextProgress, newMovesLeft);
     },
-    [busy, gameOver, hammerActive, grid, gravity, selected, movesLeft, movesMade, applyResolution, finishMove]
+    [busy, gameOver, grid, gravity, movesLeft, movesMade, applyResolution, finishMove]
+  );
+
+  const handleHammerTap = useCallback(
+    (tapped: Position) => {
+      setHammerActive(false);
+      setHammerCharges((c) => c - 1);
+      setBusy(true);
+      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+
+      const cleared = clearArea(grid, tapped);
+      const settled = applyGravity(cleared.grid, gravity);
+      const { grid: resolvedGrid, nextProgress } = applyResolution(settled, gravity);
+
+      const newMovesMade = movesMade + 1;
+      const newMovesLeft = movesLeft; // Pulse Hammer doesn't cost a move-limit tick
+      setMovesMade(newMovesMade);
+
+      let nextGravity = gravity;
+      if (newMovesMade % GRAVITY_SHIFT_INTERVAL === 0) {
+        const idx = GRAVITY_ORDER.indexOf(gravity);
+        nextGravity = GRAVITY_ORDER[(idx + 1) % GRAVITY_ORDER.length];
+        setGravity(nextGravity);
+        setRexMessage(randomRexLine('gravityShift'));
+      }
+
+      finishMove(resolvedGrid, nextProgress, newMovesLeft);
+    },
+    [grid, gravity, movesLeft, movesMade, applyResolution, finishMove]
+  );
+
+  const handleTilePress = useCallback(
+    (row: number, col: number) => {
+      if (busy || gameOver) return;
+      const tapped: Position = { row, col };
+
+      if (hammerActive) {
+        handleHammerTap(tapped);
+        return;
+      }
+
+      if (!selected) {
+        setSelected(tapped);
+        return;
+      }
+
+      if (selected.row === tapped.row && selected.col === tapped.col) {
+        setSelected(null);
+        return;
+      }
+
+      attemptSwap(selected, tapped);
+    },
+    [busy, gameOver, hammerActive, selected, attemptSwap, handleHammerTap]
+  );
+
+  const handleTileSwipe = useCallback(
+    (row: number, col: number, dir: SwipeDir) => {
+      if (busy || gameOver) return;
+      if (hammerActive) {
+        handleHammerTap({ row, col });
+        return;
+      }
+      const { dr, dc } = DIR_OFFSET[dir];
+      const target: Position = { row: row + dr, col: col + dc };
+      if (target.row < 0 || target.row >= level.rows || target.col < 0 || target.col >= level.cols) {
+        return;
+      }
+      attemptSwap({ row, col }, target);
+    },
+    [busy, gameOver, hammerActive, level.rows, level.cols, attemptSwap, handleHammerTap]
   );
 
   const objectivesProgress = useMemo(() => progress, [progress]);
 
   return (
     <View style={styles.container}>
+      <RubbleReveal progress={overallProgress} rexState={rexState} />
+
       <HUD
         sectorName={sector.name}
         movesLeft={movesLeft}
@@ -277,7 +333,9 @@ export default function GameScreen({ sector, onExit }: Props) {
           grid={grid}
           cellSize={cellSize}
           selected={selected}
+          shake={shake}
           onTilePress={handleTilePress}
+          onTileSwipe={handleTileSwipe}
         />
       </View>
 

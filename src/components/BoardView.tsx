@@ -2,16 +2,18 @@ import React from 'react';
 import { StyleSheet, View } from 'react-native';
 import { colors } from '../theme/colors';
 import { Grid, Position } from '../types/game';
-import TileView from './TileView';
+import TileView, { SwipeDir } from './TileView';
 
 interface Props {
   grid: Grid;
   cellSize: number;
   selected: Position | null;
+  shake: { positions: Position[]; token: number };
   onTilePress: (row: number, col: number) => void;
+  onTileSwipe: (row: number, col: number, dir: SwipeDir) => void;
 }
 
-export default function BoardView({ grid, cellSize, selected, onTilePress }: Props) {
+export default function BoardView({ grid, cellSize, selected, shake, onTilePress, onTileSwipe }: Props) {
   const rows = grid.length;
   const cols = grid[0]?.length ?? 0;
 
@@ -23,8 +25,10 @@ export default function BoardView({ grid, cellSize, selected, onTilePress }: Pro
       ]}
     >
       {grid.map((rowArr, row) =>
-        rowArr.map((tile, col) =>
-          tile ? (
+        rowArr.map((tile, col) => {
+          if (!tile) return null;
+          const isShaking = shake.positions.some((p) => p.row === row && p.col === col);
+          return (
             <TileView
               key={tile.id}
               tile={tile}
@@ -32,10 +36,12 @@ export default function BoardView({ grid, cellSize, selected, onTilePress }: Pro
               row={row}
               col={col}
               selected={!!selected && selected.row === row && selected.col === col}
+              shakeToken={isShaking ? shake.token : 0}
               onPress={onTilePress}
+              onSwipe={onTileSwipe}
             />
-          ) : null
-        )
+          );
+        })
       )}
     </View>
   );

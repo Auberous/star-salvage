@@ -1,5 +1,5 @@
-import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useRef } from 'react';
+import { Animated, Easing, PanResponder, StyleSheet, Text, View } from 'react-native';
 import { colors } from '../theme/colors';
 import { Tile, TileKind } from '../types/game';
 
@@ -21,18 +21,85 @@ const KIND_GLYPH: Record<TileKind, string> = {
   plasmavial: '☣',
 };
 
+export type SwipeDir = 'up' | 'down' | 'left' | 'right';
+
 interface Props {
   tile: Tile;
   size: number;
   row: number;
   col: number;
   selected: boolean;
+  shakeToken: number; // increments to trigger a brief "that didn't work" shake
   onPress: (row: number, col: number) => void;
+  onSwipe: (row: number, col: number, dir: SwipeDir) => void;
 }
 
-function TileView({ tile, size, row, col, selected, onPress }: Props) {
+const SWIPE_THRESHOLD = 14;
+
+function TileView({ tile, size, row, col, selected, shakeToken, onPress, onSwipe }: Props) {
   const inset = 4;
   const cellSize = size - inset * 2;
+
+  const pulse = useRef(new Animated.Value(1)).current;
+  const shake = useRef(new Animated.Value(0)).current;
+  const pop = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => {
+    if (selected) {
+      Animated.loop(
+        Animated.sequence([
+          Animated.timing(pulse, { toValue: 1.1, duration: 380, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
+          Animated.timing(pulse, { toValue: 1, duration: 380, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
+        ])
+      ).start();
+    } else {
+      pulse.stopAnimation();
+      pulse.setValue(1);
+    }
+  }, [selected]);
+
+  useEffect(() => {
+    if (!shakeToken) return;
+    Animated.sequence([
+      Animated.timing(shake, { toValue: 1, duration: 45, useNativeDriver: true }),
+      Animated.timing(shake, { toValue: -1, duration: 45, useNativeDriver: true }),
+      Animated.timing(shake, { toValue: 1, duration: 45, useNativeDriver: true }),
+      Animated.timing(shake, { toValue: 0, duration: 45, useNativeDriver: true }),
+    ]).start();
+  }, [shakeToken]);
+
+  const panResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: (_evt, gesture) =>
+        Math.abs(gesture.dx) > 6 || Math.abs(gesture.dy) > 6,
+      onPanResponderGrant: () => {
+        Animated.timing(pop, { toValue: 0.9, duration: 80, useNativeDriver: true }).start();
+      },
+      onPanResponderRelease: (_evt, gesture) => {
+        Animated.timing(pop, { toValue: 1, duration: 100, useNativeDriver: true }).start();
+        const { dx, dy } = gesture;
+        const absX = Math.abs(dx);
+        const absY = Math.abs(dy);
+
+        if (absX < SWIPE_THRESHOLD && absY < SWIPE_THRESHOLD) {
+          onPress(row, col);
+          return;
+        }
+
+        if (absX > absY) {
+          onSwipe(row, col, dx > 0 ? 'right' : 'left');
+        } else {
+          onSwipe(row, col, dy > 0 ? 'down' : 'up');
+        }
+      },
+      onPanResponderTerminate: () => {
+        Animated.timing(pop, { toValue: 1, duration: 100, useNativeDriver: true }).start();
+      },
+    })
+  ).current;
+
+  const rotate = shake.interpolate({ inputRange: [-1, 1], outputRange: ['-6deg', '6deg'] });
 
   return (
     <View
@@ -41,8 +108,8 @@ function TileView({ tile, size, row, col, selected, onPress }: Props) {
         { width: size, height: size, top: row * size, left: col * size },
       ]}
     >
-      <Pressable
-        onPress={() => onPress(row, col)}
+      <Animated.View
+        {...panResponder.panHandlers}
         style={[
           styles.tile,
           {
@@ -50,6 +117,11 @@ function TileView({ tile, size, row, col, selected, onPress }: Props) {
             height: cellSize,
             backgroundColor: KIND_COLOR[tile.kind],
             borderColor: selected ? colors.accent : 'transparent',
+            borderWidth: selected ? 3 : 2,
+            shadowColor: selected ? colors.accent : '#000',
+            shadowOpacity: selected ? 0.9 : 0.3,
+            shadowRadius: selected ? 8 : 3,
+            transform: [{ scale: Animated.multiply(pulse, pop) }, { rotate }],
           },
         ]}
       >
@@ -64,7 +136,7 @@ function TileView({ tile, size, row, col, selected, onPress }: Props) {
             <Text style={styles.hazardGlyph}>{tile.hazard.hp >= 2 ? '❆❆' : '❆'}</Text>
           </View>
         )}
-      </Pressable>
+      </Animated.View>
     </View>
   );
 }
@@ -79,13 +151,10 @@ const styles = StyleSheet.create({
   },
   tile: {
     borderRadius: 10,
-    borderWidth: 2,
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: '#000',
-    shadowOpacity: 0.3,
-    shadowRadius: 3,
     shadowOffset: { width: 0, height: 2 },
+    elevation: 3,
   },
   glyph: {
     fontSize: 18,
